@@ -1,0 +1,72 @@
+# GRCFin Microsoft Store paketi (MSIX): gizli GRCFin-Desktop deposundaki kaynak koddan derlenir.
+# Sonuç bir sürüm (release) olarak YAYINLANMAZ; yalnızca bu çalıştırmanın dosyası (artifact) olarak 14 gün durur.
+# Partner Center'a GRCFin_<sürüm>.0_x64.msix yüklenir. -test.msix ve .cer yalnızca Windows'ta elle denemek içindir.
+#
+# Güvenlik (windows.yml ile aynı):
+# - Yalnızca depo sahibi Actions ekranından elle başlatabilir; pull request'lerde hiç çalışmaz.
+# - Kaynak kod salt okunur bir deploy key ile çekilir (SOURCE_DEPLOY_KEY), kayıtlara yazılmaz.
+# - Kullanılan eylemler değişmez commit kimliklerine sabitlenmiştir.
+# - Güncelleyici imzalama anahtarı bu akışa verilmez; Store sürümünde güncelleyici yoktur.
+
+name: "Microsoft Store paketi"
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "GRCFin-Desktop'ta derlenecek etiket veya dal (ör. v1.2.5 ya da feat/microsoft-store)"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: store-${{ inputs.ref }}
+  cancel-in-progress: false
+
+jobs:
+  store:
+    if: github.actor == github.repository_owner
+    runs-on: windows-latest
+    steps:
+      - name: Girdiyi denetle
+        shell: pwsh
+        env:
+          REF: ${{ inputs.ref }}
+        run: |
+          if ($env:REF -notmatch '^[A-Za-z0-9][A-Za-z0-9._/-]*$') { Write-Error "Geçersiz etiket/dal: $env:REF"; exit 1 }
+
+      - name: Kaynak kodu çek (salt okunur)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: rizaocalir/GRCFin-Desktop
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: lts/*
+
+      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
+
+      - name: Bağımlılıklar
+        run: npm ci
+
+      - name: Store sürümünü derle (güncelleyicisiz)
+        run: npx tauri build --features store --no-bundle --config packaging/msix/tauri.store.conf.json
+
+      - name: MSIX paketini oluştur
+        shell: pwsh
+        run: |
+          $v = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          ./scripts/package-msix.ps1 -Exe src-tauri/target/release/grcfin.exe -Version $v -OutDir msix-out -TestSign
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: GRCFin-Store-${{ github.run_number }}
+          path: |
+            msix-out/*.msix
+            msix-out/*.cer
+          if-no-files-found: error
+          retention-days: 14
